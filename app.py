@@ -147,8 +147,8 @@ PRESET_EVENT_BUTTON_ROWS = [
         {"label": "AAU Wave 4", "url": "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMjk90/court-schedule", "active": True},
         {"label": "AAU Wave 5 (Boys)", "url": "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMzI90/court-schedule", "active": True},
         {"label": "AAU Wave 5 (Girls)", "url": "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMzA90/court-schedule", "active": True},
-        {"label": "AAU Wave 6 (Boys)", "url": "", "active": False},
-        {"label": "AAU Wave 6 (Girls)", "url": "", "active": False},
+        {"label": "AAU Wave 6 (Boys)", "url": "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMzM90/court-schedule", "active": True},
+        {"label": "AAU Wave 6 (Girls)", "url": "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMzE90/court-schedule", "active": True},
     ],
     [
         {
@@ -162,10 +162,10 @@ PRESET_EVENT_BUTTON_ROWS = [
         {
             "label": "AAU Wave 6 (Boys and Girls)",
             "urls": [
-                "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMjg90/court-schedule",
-                "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMjk90/court-schedule",
+                "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMzM90/court-schedule",
+                "https://results.advancedeventsystems.com/event/PTAwMDAwNDUwMzE90/court-schedule",
             ],
-            "active": False,
+            "active": True,
         },
         {"label": "USAV GJNC 14-17", "url": "https://results.advancedeventsystems.com/event/PTAwMDAwNDIwNjI90/court-schedule", "active": True},
         {"label": "USAV BJNC", "url": "", "active": False},
