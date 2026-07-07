@@ -168,7 +168,7 @@ PRESET_EVENT_BUTTON_ROWS = [
             "active": True,
         },
         {"label": "USAV GJNC 14-17", "url": "https://results.advancedeventsystems.com/event/PTAwMDAwNDIwNjI90/court-schedule", "active": True},
-        {"label": "USAV BJNC", "url": "", "active": False},
+        {"label": "USAV BJNC", "url": "https://results.advancedeventsystems.com/event/PTAwMDAwNDIzMjM90/court-schedule", "active": True},
     ],
 ]
 
