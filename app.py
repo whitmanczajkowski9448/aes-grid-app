@@ -10,6 +10,9 @@ from urllib.parse import quote, unquote, urlparse
 
 import requests
 import streamlit as st
+from otto_event import (
+    OTTO_PUBLIC_URL, extract_otto_event_key, get_otto_event_info, get_otto_match_info,
+)
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -25,6 +28,8 @@ AES_LANDING_API = "https://www.advancedeventsystems.com/api/landing/events"
 
 TEMPLATE_PATH = "GRID EXAMPLE.xlsx"
 TIMEZONE = "America/New_York"
+AES_PLATFORM = "AES"
+OTTO_PLATFORM = "OTTO EVENT (SportWrench)"
 
 ASSIGNMENT_ROLE_OPTIONS = [
     {
@@ -210,8 +215,8 @@ def extract_event_key(user_input: str) -> str:
     return text
 
 
-def extract_event_keys(user_input: str) -> list[str]:
-    """Return unique AES event keys from pasted keys, URLs, commas, semicolons, or new lines."""
+def extract_event_keys(user_input: str, platform: str = AES_PLATFORM) -> list[str]:
+    """Return unique event keys for the selected platform from keys or pasted URLs."""
     raw_text = (user_input or "").strip()
 
     if not raw_text:
@@ -220,8 +225,9 @@ def extract_event_keys(user_input: str) -> list[str]:
     pieces = [piece.strip() for piece in re.split(r"[\n,;]+", raw_text) if piece.strip()]
     keys = []
 
+    parser = extract_otto_event_key if platform == OTTO_PLATFORM else extract_event_key
     for piece in pieces:
-        key = extract_event_key(piece)
+        key = parser(piece)
         if key:
             keys.append(key)
 
@@ -258,8 +264,22 @@ def event_record_date_range(record: dict) -> tuple[date, date]:
 
 
 def event_record_includes_date(record: dict, event_date: date) -> bool:
+    if record.get("platform") == OTTO_PLATFORM:
+        return event_date.isoformat() in record.get("event_info", {}).get("OttoScheduleDays", [])
     start_date, end_date = event_record_date_range(record)
     return start_date <= event_date <= end_date
+
+
+def event_schedule_dates(event_records: list[dict]) -> list[date]:
+    """Use published OTTO dates and preserve AES's inclusive event dates."""
+    dates = set()
+    for record in event_records:
+        if record.get("platform") == OTTO_PLATFORM:
+            dates.update(date.fromisoformat(value) for value in record["event_info"]["OttoScheduleDays"])
+        else:
+            start, end = event_record_date_range(record)
+            dates.update(date_range(start, end))
+    return sorted(dates)
 
 
 def annotate_division_for_event(division: dict, event_key: str) -> dict:
@@ -362,12 +382,12 @@ def merge_match_data_objects(match_data_objects: list[dict]) -> dict:
     return {"CourtSchedules": ordered_courts}
 
 
-def build_event_records(event_keys: list[str]) -> list[dict]:
+def build_event_records(event_keys: list[str], platform: str = AES_PLATFORM) -> list[dict]:
     records = []
 
     for event_key in event_keys:
-        info = get_event_info(event_key)
-        records.append({"event_key": event_key, "event_info": info})
+        info = get_otto_event_info(event_key) if platform == OTTO_PLATFORM else get_event_info(event_key)
+        records.append({"event_key": event_key, "event_info": info, "platform": platform})
 
     return records
 
@@ -386,7 +406,7 @@ def build_combined_event_info(event_records: list[dict]) -> dict:
             for division in info.get("Divisions", []) or []
         ]
         info["EventKeys"] = [event_key]
-        info["Events"] = [{"event_key": event_key, "event_info": record["event_info"]}]
+        info["Events"] = [record]
         return info
 
     starts = []
@@ -434,7 +454,10 @@ def get_combined_match_info(event_records: list[dict], event_date: date) -> dict
 
         event_key = record["event_key"]
         event_info = record.get("event_info", {}) or {}
-        match_data = get_match_info(event_key, event_date)
+        if record.get("platform") == OTTO_PLATFORM:
+            match_data = get_otto_match_info(event_key, event_date, event_info, TIMEZONE)
+        else:
+            match_data = get_match_info(event_key, event_date)
         match_data_objects.append(
             annotate_match_data_for_event(
                 match_data=match_data,
@@ -474,6 +497,9 @@ def reset_app():
         "comparison_uploaded_summary",
         "comparison_selected_date",
         "comparison_changed_workbooks",
+        "compare_date",
+        "compare_workbook",
+        "compare_sheet",
     ]
 
     for key in keys_to_clear:
@@ -1113,7 +1139,7 @@ def build_event_match_count_summary(event_records: list[dict], event_info: dict)
     by_day = []
     total = 0
 
-    for event_date in date_range(start_date, end_date):
+    for event_date in event_schedule_dates(event_records):
         match_data = get_combined_match_info(event_records, event_date)
         count = count_matches_in_match_data(match_data)
         total += count
@@ -2559,7 +2585,7 @@ def create_assignment_grid_file(
     if template_theme:
         assignment_wb.loaded_theme = template_theme
 
-    for event_date in date_range(start_date, end_date):
+    for event_date in event_schedule_dates(event_records):
         sheet_name = sheet_name_for_date(event_date)
         match_data = get_combined_match_info(event_records, event_date)
 
@@ -2607,7 +2633,7 @@ def create_workbooks(
         assignment_wb.loaded_theme = template_theme
         worksheet_wb.loaded_theme = template_theme
 
-    for event_date in date_range(start_date, end_date):
+    for event_date in event_schedule_dates(event_records):
         sheet_name = sheet_name_for_date(event_date)
         match_data = get_combined_match_info(event_records, event_date)
 
@@ -2734,7 +2760,7 @@ def create_changed_court_workbooks(
 # =========================
 
 st.set_page_config(
-    page_title="AES Grid Workbook Generator",
+    page_title="Volleyball Grid Workbook Generator",
     page_icon="🏐",
     layout="wide",
 )
@@ -2742,14 +2768,23 @@ st.set_page_config(
 top_left, top_right = st.columns([5, 1])
 
 with top_left:
-    st.title("AES Grid Workbook Generator")
+    st.title("Volleyball Grid Workbook Generator")
 
 with top_right:
     st.button("Start Over", on_click=reset_app, use_container_width=True)
 
+source_platform = st.radio(
+    "Schedule platform",
+    options=[AES_PLATFORM, OTTO_PLATFORM],
+    key="source_platform",
+    horizontal=True,
+    on_change=reset_app,
+)
+platform_name = "OTTO EVENT" if source_platform == OTTO_PLATFORM else "AES"
+
 st.write(
-    "Paste one or more AES event keys or full AES schedule URLs, review the combined event information, "
-    "set division level abbreviations, then generate both Excel workbooks."
+    "Paste one or more event keys or schedule URLs from the selected platform, "
+    "review the event information, set division level abbreviations, then generate both Excel workbooks."
 )
 
 if "event_info" not in st.session_state:
@@ -2804,16 +2839,17 @@ def clear_loaded_event_state():
     st.session_state.comparison_changed_workbooks = None
 
 
-def load_events_from_input(raw_input: str, source_label: str = "event set"):
+def load_events_from_input(raw_input: str, source_label: str = "event set", platform: str = AES_PLATFORM):
     try:
-        extracted_keys = extract_event_keys(raw_input)
+        extracted_keys = extract_event_keys(raw_input, platform)
         if not extracted_keys:
             st.error("Enter at least one event key or URL.")
             return
         clear_assignment_download_state()
         with st.spinner(f"Loading {source_label}..."):
-            clean_keys = list(dict.fromkeys(resolve_event_key(key) for key in extracted_keys))
-            event_records = build_event_records(clean_keys)
+            clean_keys = (extracted_keys if platform == OTTO_PLATFORM else
+                          list(dict.fromkeys(resolve_event_key(key) for key in extracted_keys)))
+            event_records = build_event_records(clean_keys, platform)
             combined_event_info = build_combined_event_info(event_records)
 
             st.session_state.event_records = event_records
@@ -3000,17 +3036,29 @@ def render_preset_event_buttons():
                 load_events_from_input(preset_input, label)
 
 
-render_preset_event_buttons()
-st.divider()
-
-event_input = st.text_area(
-    "AES Event Key(s), Event Details URL(s), or Schedule URL(s)",
-    placeholder=(
+if source_platform == AES_PLATFORM:
+    render_preset_event_buttons()
+    input_label = "AES Event Key(s), Event Details URL(s), or Schedule URL(s)"
+    input_placeholder = (
         "Paste one event per line, or separate multiple events with commas.\n"
         "Example: PTAwMDAwNDEzMjQ90\n"
         "https://results.advancedeventsystems.com/event/PTAwMDAwNDEzMjQ90/home\n"
         "https://www.advancedeventsystems.com/events/47451"
-    ),
+    )
+else:
+    st.markdown(f"[Find a published tournament on OTTO EVENT]({OTTO_PUBLIC_URL})")
+    input_label = "OTTO EVENT Key(s), Event URL(s), or Court Grid URL(s)"
+    input_placeholder = (
+        "Paste one event per line, or separate multiple events with commas.\n"
+        "Example: a9067fab8\n"
+        "https://events.ottoevent.ai/event/a9067fab8\n"
+        "https://events.ottoevent.ai/event/a9067fab8/court-grid/0/1/08:00/16:00"
+    )
+st.divider()
+
+event_input = st.text_area(
+    input_label,
+    placeholder=input_placeholder,
     key="event_input_value",
     height=120,
 )
@@ -3018,7 +3066,7 @@ event_input = st.text_area(
 fetch_clicked = st.button("Fetch Event(s)", type="primary")
 
 if fetch_clicked:
-    load_events_from_input(event_input, "event set")
+    load_events_from_input(event_input, "event set", source_platform)
 
 
 event_info = st.session_state.event_info
@@ -3041,9 +3089,9 @@ if event_info:
     c3.metric("Location", location or "Not listed")
 
     if len(event_keys) <= 1:
-        st.caption(f"AES event key: `{event_keys[0] if event_keys else st.session_state.event_key}`")
+        st.caption(f"{platform_name} event key: `{event_keys[0] if event_keys else st.session_state.event_key}`")
     else:
-        st.caption(f"AES event keys: `{', '.join(event_keys)}`")
+        st.caption(f"{platform_name} event keys: `{', '.join(event_keys)}`")
         with st.expander("Events included in this combined grid"):
             for record in event_records:
                 record_info = record.get("event_info", {}) or {}
@@ -3183,10 +3231,10 @@ if event_info:
     st.subheader("Compare Uploaded Workbook to Online Schedule")
     st.write(
         "Upload a previously generated or manually edited grid workbook, choose the day/sheet, "
-        "and compare its court/time match structure to the current combined AES online schedule."
+        f"and compare its court/time match structure to the current combined {platform_name} online schedule."
     )
 
-    available_compare_dates = list(date_range(start_date, end_date))
+    available_compare_dates = event_schedule_dates(event_records)
 
     selected_compare_date = st.selectbox(
         "Day to compare",
@@ -3233,7 +3281,7 @@ if event_info:
             st.error("Select a worksheet from the uploaded workbook.")
         else:
             try:
-                with st.spinner("Comparing workbook to current AES schedule..."):
+                with st.spinner(f"Comparing workbook to current {platform_name} schedule..."):
                     uploaded_summary = parse_uploaded_workbook_schedule(
                         uploaded_compare_workbook,
                         selected_compare_sheet,
@@ -3319,4 +3367,4 @@ if event_info:
             )
 
 else:
-    st.info("Enter one or more AES event keys or full AES schedule URLs to begin.")
+    st.info(f"Enter one or more {platform_name} event keys or schedule URLs to begin.")
