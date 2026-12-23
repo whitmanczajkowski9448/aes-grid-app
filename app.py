@@ -6,7 +6,7 @@ from datetime import datetime, date, time, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 import streamlit as st
@@ -21,7 +21,7 @@ from openpyxl.utils import get_column_letter
 # =========================
 
 BASE_URL = "https://results.advancedeventsystems.com/api/event"
-MATCH_ENDPOINT_CONSTANT = "240"
+AES_LANDING_API = "https://www.advancedeventsystems.com/api/landing/events"
 
 TEMPLATE_PATH = "GRID EXAMPLE.xlsx"
 TIMEZONE = "America/New_York"
@@ -179,28 +179,34 @@ PRESET_EVENT_BUTTON_ROWS = [
 # =========================
 
 def extract_event_key(user_input: str) -> str:
+    """Extract a results key or numeric landing-page event ID."""
     text = (user_input or "").strip()
-
     if not text:
         return ""
 
-    if text.startswith("http://") or text.startswith("https://"):
-        parsed = urlparse(text)
-        path_parts = [part for part in parsed.path.split("/") if part]
+    if text.lower().startswith(("www.advancedeventsystems.com/", "advancedeventsystems.com/",
+                                "results.advancedeventsystems.com/")):
+        text = "https://" + text
 
-        if "event" in path_parts:
-            event_index = path_parts.index("event")
-            if event_index + 1 < len(path_parts):
-                return path_parts[event_index + 1].strip()
+    parsed = urlparse(text)
+    if parsed.scheme or parsed.netloc:
+        if parsed.scheme not in ("http", "https") or parsed.hostname not in (
+            "advancedeventsystems.com", "www.advancedeventsystems.com",
+            "results.advancedeventsystems.com",
+        ):
+            raise ValueError("Enter an AES event or results URL.")
+        parts = [unquote(part) for part in parsed.path.split("/") if part]
+        for marker in ("event", "events"):
+            if marker in parts:
+                idx = parts.index(marker)
+                if idx + 1 < len(parts):
+                    text = parts[idx + 1]
+                    break
+        else:
+            raise ValueError("The AES URL does not contain an event key or ID.")
 
-    match = re.search(r"/event/([^/?#\s]+)", text)
-    if match:
-        return match.group(1).strip()
-
-    match = re.search(r"/api/event/([^/?#\s]+)", text)
-    if match:
-        return match.group(1).strip()
-
+    if not re.fullmatch(r"[A-Za-z0-9_+=-]+", text):
+        raise ValueError("Invalid AES event key or ID. Paste a schedule or event details URL.")
     return text
 
 
@@ -489,21 +495,75 @@ def fetch_json(url: str) -> dict:
             "Chrome/124.0.0.0 Safari/537.36"
         ),
     }
+    try:
+        response = requests.get(url, headers=headers, timeout=30)
+        response.raise_for_status()
+    except requests.exceptions.HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else "unknown"
+        raise RuntimeError(f"AES returned HTTP {status} for {url}.") from exc
+    except requests.exceptions.RequestException as exc:
+        raise RuntimeError(f"Could not connect to AES at {url}: {exc}") from exc
 
-    response = requests.get(url, headers=headers, timeout=30)
-    response.raise_for_status()
-    return response.json()
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise RuntimeError(
+            f"AES returned a non-JSON response for {url}. The results API may be unavailable."
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise RuntimeError(f"AES returned an unexpected response for {url}.")
+    return data
+
+
+def resolve_event_key(event_key_or_id: str) -> str:
+    """Convert a public AES landing-page ID into the posted results key."""
+    if not event_key_or_id.isdigit():
+        return event_key_or_id
+
+    data = fetch_json(f"{AES_LANDING_API}/{event_key_or_id}")
+    key = data.get("eventSchedulerKey")
+    if not isinstance(key, str) or not key.strip():
+        raise RuntimeError(
+            f"AES event {event_key_or_id} does not have a published results key yet. "
+            "Check whether its Schedule & Results link is available."
+        )
+    return extract_event_key(key)
 
 
 def get_event_info(event_key: str) -> dict:
-    return fetch_json(f"{BASE_URL}/{event_key}")
+    data = fetch_json(f"{BASE_URL}/{quote(event_key, safe='')}")
+    if not data.get("StartDate") or not data.get("EndDate"):
+        raise RuntimeError(f"AES event {event_key} did not return its start and end dates.")
+    return data
+
+
+def aes_timezone_offset_minutes(event_date: date, tz_name: str = TIMEZONE) -> int:
+    """Match JavaScript getTimezoneOffset for the date and the grid's timezone.
+
+    AES applies the supplied timezone offset to the wall-clock match time; the
+    returned timestamp must be decoded using the same zone. Using the date's
+    actual offset avoids shifting winter schedules by an hour.
+    """
+    local_noon = datetime.combine(event_date, time(12), tzinfo=ZoneInfo(tz_name))
+    offset = local_noon.utcoffset()
+    if offset is None:
+        raise ValueError(f"Could not calculate the timezone offset for {tz_name}.")
+    return -int(offset.total_seconds() / 60)
 
 
 def get_match_info(event_key: str, event_date: date) -> dict:
     date_string = event_date.strftime("%Y-%m-%d")
-    return fetch_json(
-        f"{BASE_URL}/{event_key}/courts/{date_string}/{MATCH_ENDPOINT_CONSTANT}"
+    offset = aes_timezone_offset_minutes(event_date)
+    data = fetch_json(
+        f"{BASE_URL}/{quote(event_key, safe='')}/courts/{date_string}/{offset}"
     )
+    if not isinstance(data.get("CourtSchedules"), list):
+        raise RuntimeError(
+            f"AES did not return a court schedule for {event_key} on {date_string}."
+        )
+    return data
+
 
 
 # =========================
@@ -2745,15 +2805,14 @@ def clear_loaded_event_state():
 
 
 def load_events_from_input(raw_input: str, source_label: str = "event set"):
-    clean_keys = extract_event_keys(raw_input)
-
-    if not clean_keys:
-        st.error("Enter at least one event key or URL.")
-        return
-
     try:
+        extracted_keys = extract_event_keys(raw_input)
+        if not extracted_keys:
+            st.error("Enter at least one event key or URL.")
+            return
         clear_assignment_download_state()
         with st.spinner(f"Loading {source_label}..."):
+            clean_keys = list(dict.fromkeys(resolve_event_key(key) for key in extracted_keys))
             event_records = build_event_records(clean_keys)
             combined_event_info = build_combined_event_info(event_records)
 
@@ -2761,7 +2820,6 @@ def load_events_from_input(raw_input: str, source_label: str = "event set"):
             st.session_state.event_keys = clean_keys
             st.session_state.event_key = clean_keys[0] if len(clean_keys) == 1 else "|".join(clean_keys)
             st.session_state.event_info = combined_event_info
-            st.session_state.event_input_value = raw_input
             st.session_state.generated_workbooks = None
             st.session_state.comparison_result = None
             st.session_state.comparison_uploaded_summary = None
@@ -2946,11 +3004,12 @@ render_preset_event_buttons()
 st.divider()
 
 event_input = st.text_area(
-    "AES Event Key(s) or Schedule URL(s)",
+    "AES Event Key(s), Event Details URL(s), or Schedule URL(s)",
     placeholder=(
         "Paste one event per line, or separate multiple events with commas.\n"
         "Example: PTAwMDAwNDEzMjQ90\n"
-        "https://results.advancedeventsystems.com/event/PTAwMDAwNDEzMjQ90/home"
+        "https://results.advancedeventsystems.com/event/PTAwMDAwNDEzMjQ90/home\n"
+        "https://www.advancedeventsystems.com/events/47451"
     ),
     key="event_input_value",
     height=120,
